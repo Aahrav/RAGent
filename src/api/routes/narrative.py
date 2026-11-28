@@ -9,6 +9,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.analysis.character_checker import (
+    CharacterConsistencyChecker,
+    CharacterConsistencyReport,
+)
 from src.analysis.timeline_validator import TimelineValidationReport, TimelineValidator
 from src.api.auth import get_current_user, rate_limit_dependency
 from src.narrative.extractor import FactTriple, KnowledgeAssertion, WorldRule
@@ -161,3 +165,63 @@ def validate_project_timeline(
 
     validator = TimelineValidator()
     return validator.validate(tc, facts=facts, knowledge=knowledge, world_rules=world_rules)
+
+
+@router.get(
+    "/{project_id}/characters/consistency",
+    response_model=CharacterConsistencyReport,
+    status_code=status.HTTP_200_OK,
+    summary="Check character consistency across narrative",
+    description="Audits physical traits, dead character appearances, epistemic state, skills, and personality shifts.",
+)
+def get_project_character_consistency(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CharacterConsistencyReport:
+    """Validate character continuity across all scenes for a project/document."""
+    doc_uuid = _authorize_project(project_id, current_user, db)
+
+    tc = TimelineConstructor.from_db(doc_uuid, db=db)
+    fact_rows = db.query(NarrativeFact).filter(NarrativeFact.document_id == doc_uuid).all()
+    know_rows = (
+        db.query(NarrativeKnowledgeRecord)
+        .filter(NarrativeKnowledgeRecord.document_id == doc_uuid)
+        .all()
+    )
+    rule_rows = db.query(WorldRuleRecord).filter(WorldRuleRecord.document_id == doc_uuid).all()
+
+    facts = [
+        FactTriple(
+            subject=r.subject,
+            predicate=r.predicate,
+            object=r.object,
+            scene_id=r.scene_id or "unknown",
+            confidence=r.confidence,
+            evidence=r.evidence,
+        )
+        for r in fact_rows
+    ]
+    knowledge = [
+        KnowledgeAssertion(
+            character=r.character,
+            fact=r.fact,
+            knows=r.knows,
+            scene_id=r.scene_id or "unknown",
+            confidence=r.confidence,
+        )
+        for r in know_rows
+    ]
+    world_rules = [
+        WorldRule(
+            rule=r.rule,
+            established_in=r.established_in,
+            confidence=r.confidence,
+            evidence=r.evidence,
+        )
+        for r in rule_rows
+    ]
+
+    checker = CharacterConsistencyChecker()
+    return checker.check(tc, facts=facts, knowledge=knowledge, world_rules=world_rules)
+
