@@ -9,10 +9,19 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from src.analysis.timeline_validator import TimelineValidationReport, TimelineValidator
 from src.api.auth import get_current_user, rate_limit_dependency
+from src.narrative.extractor import FactTriple, KnowledgeAssertion, WorldRule
 from src.narrative.timeline import TimelineConstructor, TimelineEvent, TimelineLink
 from src.storage.db.database import get_db
-from src.storage.db.models import Document, DocumentAccess, User
+from src.storage.db.models import (
+    Document,
+    DocumentAccess,
+    NarrativeFact,
+    NarrativeKnowledgeRecord,
+    User,
+    WorldRuleRecord,
+)
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -35,19 +44,8 @@ class TimelineResponse(BaseModel):
     links: list[TimelineLink] = Field(default_factory=list)
 
 
-@router.get(
-    "/{project_id}/timeline",
-    response_model=TimelineResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Get ordered narrative timeline",
-    description="Returns the topologically ordered timeline of narrative events for a project/document.",
-)
-def get_project_timeline(
-    project_id: str,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> TimelineResponse:
-    """Return the ordered event timeline for a document/project."""
+def _authorize_project(project_id: str, current_user: User, db: Session) -> uuid.UUID:
+    """Validate project UUID, verify existence, and enforce document-level RBAC."""
     try:
         doc_uuid = uuid.UUID(project_id)
     except ValueError as exc:
@@ -76,6 +74,23 @@ def get_project_timeline(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this project.",
         )
+    return doc_uuid
+
+
+@router.get(
+    "/{project_id}/timeline",
+    response_model=TimelineResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get ordered narrative timeline",
+    description="Returns the topologically ordered timeline of narrative events for a project/document.",
+)
+def get_project_timeline(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TimelineResponse:
+    """Return the ordered event timeline for a document/project."""
+    doc_uuid = _authorize_project(project_id, current_user, db)
 
     tc = TimelineConstructor.from_db(doc_uuid, db=db)
     data: dict[str, Any] = tc.to_timeline_json()
@@ -87,3 +102,62 @@ def get_project_timeline(
         events=[TimelineEvent(**e) for e in data["events"]],
         links=[TimelineLink(**l) for l in data["links"]],
     )
+
+
+@router.get(
+    "/{project_id}/timeline/validate",
+    response_model=TimelineValidationReport,
+    status_code=status.HTTP_200_OK,
+    summary="Validate narrative timeline for temporal impossibilities",
+    description="Checks travel times, character ages, causal sequence, and event durations.",
+)
+def validate_project_timeline(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TimelineValidationReport:
+    """Validate a project's reconstructed timeline and persisted facts for temporal errors."""
+    doc_uuid = _authorize_project(project_id, current_user, db)
+
+    tc = TimelineConstructor.from_db(doc_uuid, db=db)
+    fact_rows = db.query(NarrativeFact).filter(NarrativeFact.document_id == doc_uuid).all()
+    know_rows = (
+        db.query(NarrativeKnowledgeRecord)
+        .filter(NarrativeKnowledgeRecord.document_id == doc_uuid)
+        .all()
+    )
+    rule_rows = db.query(WorldRuleRecord).filter(WorldRuleRecord.document_id == doc_uuid).all()
+
+    facts = [
+        FactTriple(
+            subject=r.subject,
+            predicate=r.predicate,
+            object=r.object,
+            scene_id=r.scene_id or "unknown",
+            confidence=r.confidence,
+            evidence=r.evidence,
+        )
+        for r in fact_rows
+    ]
+    knowledge = [
+        KnowledgeAssertion(
+            character=r.character,
+            fact=r.fact,
+            knows=r.knows,
+            scene_id=r.scene_id or "unknown",
+            confidence=r.confidence,
+        )
+        for r in know_rows
+    ]
+    world_rules = [
+        WorldRule(
+            rule=r.rule,
+            established_in=r.established_in,
+            confidence=r.confidence,
+            evidence=r.evidence,
+        )
+        for r in rule_rows
+    ]
+
+    validator = TimelineValidator()
+    return validator.validate(tc, facts=facts, knowledge=knowledge, world_rules=world_rules)
