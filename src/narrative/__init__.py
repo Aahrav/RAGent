@@ -39,6 +39,12 @@ from src.narrative.segmenter import (
     NarrativeSegmenter,
     segment_narrative,
 )
+from src.narrative.timeline import (
+    TimelineConstructor,
+    TimelineEvent,
+    TimelineLink,
+    resolve_relative_time,
+)
 
 __all__ = [
     "Action",
@@ -66,10 +72,14 @@ __all__ = [
     "SegmentExtraction",
     "SrtParser",
     "TemporalMarker",
+    "TimelineConstructor",
+    "TimelineEvent",
+    "TimelineLink",
     "WorldRule",
     "get_laya_agent",
     "get_parser",
     "parse_narrative",
+    "resolve_relative_time",
     "save_extraction",
     "segment_narrative",
 ]

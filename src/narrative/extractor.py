@@ -579,6 +579,7 @@ def save_extraction(
         NarrativeEventRecord,
         NarrativeFact,
         NarrativeKnowledgeRecord,
+        NarrativeTemporalLinkRecord,
         WorldRuleRecord,
     )
 
@@ -593,6 +594,7 @@ def save_extraction(
             for model in (
                 NarrativeFact,
                 NarrativeEventRecord,
+                NarrativeTemporalLinkRecord,
                 WorldRuleRecord,
                 NarrativeKnowledgeRecord,
             ):
@@ -614,20 +616,40 @@ def save_extraction(
             )
             for t in extraction.all_triples
         ]
-        events = [
-            NarrativeEventRecord(
+        from src.narrative.timeline import resolve_relative_time
+
+        running_offset = 0
+        events = []
+        for seg in extraction.segments:
+            cue = next((m.cue for m in seg.temporal_markers if m.cue), None)
+            running_offset, est_time = resolve_relative_time(cue, running_offset)
+            for e in seg.events:
+                events.append(
+                    NarrativeEventRecord(
+                        document_id=doc_uuid,
+                        description=e.description,
+                        characters=list(e.characters),
+                        location=e.location,
+                        temporal_order=(
+                            str(e.temporal_order) if e.temporal_order is not None else None
+                        ),
+                        estimated_time=est_time,
+                        source_segment=e.source_segment,
+                        scene_id=e.scene_id,
+                        confidence=e.confidence,
+                    )
+                )
+        temporal_links = [
+            NarrativeTemporalLinkRecord(
                 document_id=doc_uuid,
-                description=e.description,
-                characters=list(e.characters),
-                location=e.location,
-                temporal_order=(
-                    str(e.temporal_order) if e.temporal_order is not None else None
-                ),
-                source_segment=e.source_segment,
-                scene_id=e.scene_id,
-                confidence=e.confidence,
+                source_event=m.source_event,
+                relation=m.relation,
+                target_event=m.target_event,
+                scene_id=m.scene_id,
+                confidence=m.confidence,
+                cue=m.cue,
             )
-            for e in extraction.all_events
+            for m in extraction.all_temporal_markers
         ]
         rules = [
             WorldRuleRecord(
@@ -655,12 +677,13 @@ def save_extraction(
             for k in extraction.all_knowledge_assertions
         ]
 
-        session.add_all(facts + events + rules + knowledge)
+        session.add_all(facts + events + temporal_links + rules + knowledge)
         session.commit()
 
         counts = {
             "facts": len(facts),
             "events": len(events),
+            "temporal_links": len(temporal_links),
             "world_rules": len(rules),
             "knowledge": len(knowledge),
         }

@@ -57,9 +57,24 @@ class NarrativeEventRecord(Base):
     characters = Column(JSON, nullable=False, default=list)
     location = Column(String, nullable=True)
     temporal_order = Column(String, nullable=True)
+    estimated_time = Column(String, nullable=True)
     source_segment = Column(String, nullable=True, index=True)
     scene_id = Column(String, nullable=True, index=True)
     confidence = Column(Float, nullable=False, default=1.0)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class NarrativeTemporalLinkRecord(Base):
+    __tablename__ = "narrative_temporal_links"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_event = Column(String, nullable=False, index=True)
+    relation = Column(String, nullable=False)
+    target_event = Column(String, nullable=False, index=True)
+    scene_id = Column(String, nullable=True)
+    confidence = Column(Float, nullable=False, default=1.0)
+    cue = Column(String, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
