@@ -13,6 +13,11 @@ from src.analysis.character_checker import (
     CharacterConsistencyChecker,
     CharacterConsistencyReport,
 )
+from src.analysis.character_factsheet import (
+    CharacterFactSheet,
+    CharacterFactSheetBuilder,
+    CharacterListResponse,
+)
 from src.analysis.report_generator import (
     FindingStatus,
     FindingStatusResponse,
@@ -202,6 +207,64 @@ def get_project_character_consistency(
     return CharacterConsistencyChecker().check(
         tc, facts=facts, knowledge=knowledge, world_rules=world_rules
     )
+
+
+@router.get(
+    "/{project_id}/characters",
+    response_model=CharacterListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List detected characters in project",
+    description="Returns all detected characters with summary counts, status, and first/last seen scenes.",
+)
+def list_project_characters(
+    project_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CharacterListResponse:
+    """List all detected characters for a project/document."""
+    doc_uuid = _authorize_project(project_id, current_user, db)
+    tc, facts, knowledge, world_rules = _load_narrative_context(doc_uuid, db)
+    graph = NarrativeKnowledgeGraph.from_db(doc_uuid, db=db)
+    return CharacterFactSheetBuilder().list_characters(
+        tc,
+        graph=graph,
+        facts=facts,
+        knowledge=knowledge,
+        world_rules=world_rules,
+    )
+
+
+@router.get(
+    "/{project_id}/characters/{name}",
+    response_model=CharacterFactSheet,
+    status_code=status.HTTP_200_OK,
+    summary="Get character fact sheet dossier",
+    description="Returns the full character fact sheet (physical traits, knowledge, locations, relationships, appearances, facts, state evolution).",
+)
+def get_project_character_fact_sheet(
+    project_id: str,
+    name: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> CharacterFactSheet:
+    """Return the full CharacterFactSheet for a character (case-insensitive lookup)."""
+    doc_uuid = _authorize_project(project_id, current_user, db)
+    tc, facts, knowledge, world_rules = _load_narrative_context(doc_uuid, db)
+    graph = NarrativeKnowledgeGraph.from_db(doc_uuid, db=db)
+    sheet = CharacterFactSheetBuilder().build_fact_sheet(
+        name,
+        tc,
+        graph=graph,
+        facts=facts,
+        knowledge=knowledge,
+        world_rules=world_rules,
+    )
+    if sheet is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Character '{name}' not found in project '{project_id}'.",
+        )
+    return sheet
 
 
 @router.get(

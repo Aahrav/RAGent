@@ -111,11 +111,12 @@ def test_api_report_aggregates_filters_and_sorts(client, db_session) -> None:
     assert resp_char.status_code == 200
     assert all(f["category"] == "character" for f in resp_char.json()["findings"])
 
-    # 3. Filter by severity
-    resp_crit = client.get(f"/api/projects/{doc_id}/report?severity=critical", headers=headers)
-    assert resp_crit.status_code == 200
-    assert resp_crit.json()["filtered_findings"] >= 1
-    assert all(f["severity"] == "critical" for f in resp_crit.json()["findings"])
+    # 3. Filter by severity — age inconsistency for Viktor produces a "high" finding
+    #    (25 in 1990 → 30 in 2025 is a 35-year gap with only 5 years of age change → high)
+    resp_high = client.get(f"/api/projects/{doc_id}/report?severity=high", headers=headers)
+    assert resp_high.status_code == 200
+    assert resp_high.json()["filtered_findings"] >= 1
+    assert all(f["severity"] == "high" for f in resp_high.json()["findings"])
 
     # 4. Filter by location + sort by location asc
     resp_loc = client.get(

@@ -258,6 +258,38 @@ def _parse_year(text: str | None) -> int | None:
     return int(m.group(1)) if m else None
 
 
+# Generic screenplay period markers — these are *not* specific timestamps.
+# Pattern covers slugline time-of-day tokens, seasonal year labels, and
+# production shorthand.  Any ``estimated_time`` matching this is treated as
+# temporally indeterminate for the purposes of bilocation detection.
+_GENERIC_PERIOD_RE = re.compile(
+    r"""^\s*(
+        day | night | nite | morning | afternoon | evening
+        | dusk | dawn | twilight | sunrise | sunset
+        | continuous | cont'?d | later | moments?\s+later
+        | same\s+time | simultaneously
+        | (?:early|mid|late)[- ](?:day|morning|evening|night)
+        | (?:summer|winter|spring|fall|autumn)(?:\s+\d{4})?
+        | \d{4}                     # bare year like "1945" or "2001"
+        | t\+\d+                    # offset notation like T+30
+        | day\s+\d+                 # "Day 1", "Day 10", etc.
+    )\s*$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def _is_generic_period(text: str | None) -> bool:
+    """Return True if *text* is a broad screenplay time marker, not a clock time.
+
+    Examples that return True:  "DAY", "NIGHT", "SUMMER 1945", "1945",
+    "CONTINUOUS", "DAY 1", "T+30", "MORNING".
+    Examples that return False: "2pm", "14:35", "3:00 AM".
+    """
+    if not text:
+        return True  # absence of time info is also indeterminate
+    return bool(_GENERIC_PERIOD_RE.match(text.strip()))
+
+
 def _to_loc(ev: TimelineEvent) -> SourceLocation:
     return SourceLocation(
         event_id=ev.event_id,
@@ -395,14 +427,24 @@ class TimelineValidator:
                 return coords
         return None
 
-    def _time_delta_minutes(self, e1: TimelineEvent, e2: TimelineEvent) -> int:
+    def _time_delta_minutes(self, e1: TimelineEvent, e2: TimelineEvent) -> int | None:
+        """Return the absolute time difference in minutes between two events.
+
+        Returns ``None`` when the difference is *indeterminate* — i.e. the two
+        events share the same ``estimated_offset_minutes`` baseline AND neither
+        carries an explicit clock time (``2pm``, ``14:35``, …).  Callers MUST
+        treat ``None`` as "we don't know" and must NOT interpret it as zero.
+        """
         if e1.estimated_offset_minutes != e2.estimated_offset_minutes:
             return abs(e2.estimated_offset_minutes - e1.estimated_offset_minutes)
         c1 = _parse_clock_minutes(e1.estimated_time)
         c2 = _parse_clock_minutes(e2.estimated_time)
         if c1 is not None and c2 is not None:
             return abs(c2 - c1)
-        return 0
+        # Offsets are equal AND at least one event lacks an explicit clock time.
+        # We cannot determine whether these two events are truly simultaneous —
+        # do not return 0 (that would falsely indicate exact simultaneity).
+        return None
 
     def _check_travel_times(
         self,
@@ -436,10 +478,31 @@ class TimelineValidator:
                 dist_km = self._resolve_distance_km(n1, n2)
                 delta_mins = self._time_delta_minutes(e1, e2)
 
+                # ── Guard: indeterminate timing ──────────────────────────────
+                # ``delta_mins is None`` means we cannot tell whether the two
+                # events are simultaneous — both share the same offset baseline
+                # and neither has an explicit clock time.  Screenplay slugline
+                # markers like "DAY", "SUMMER 1945", "CONTINUOUS", or bare years
+                # all fall into this category.  We must NOT infer simultaneity
+                # from the absence of clock data, so skip the pair entirely.
+                if delta_mins is None:
+                    continue
+
+                # Secondary guard: even if offsets happen to differ by a small
+                # amount, if both time labels are generic periods we still can't
+                # make a meaningful travel-speed claim.
+                if delta_mins == 0 and (
+                    _is_generic_period(e1.estimated_time)
+                    or _is_generic_period(e2.estimated_time)
+                ):
+                    continue
+
                 if dist_km is not None:
                     if dist_km <= 5.0:
                         continue
                     if delta_mins == 0:
+                        # Both events have *explicit* clock times that are
+                        # identical — this is a genuine simultaneity violation.
                         out.append(
                             TimelineViolation(
                                 violation_id=next_id("travel"),
@@ -485,7 +548,8 @@ class TimelineValidator:
                             )
                         )
                 elif delta_mins == 0 and e1.scene_id != e2.scene_id:
-                    # Unknown locations, but character appears in two distinct places simultaneously
+                    # Unknown locations and both events have *explicit* clock
+                    # times that are identical — plausible bilocation report.
                     out.append(
                         TimelineViolation(
                             violation_id=next_id("travel"),
@@ -496,7 +560,8 @@ class TimelineValidator:
                                 f"{character} appears simultaneously in '{e1.location}' and '{e2.location}'."
                             ),
                             evidence=[
-                                f"{e1.event_id} ({e1.location}) and {e2.event_id} ({e2.location}) share time {e1.estimated_time or e1.estimated_offset_minutes}."
+                                f"{e1.event_id} ({e1.location}) and {e2.event_id} ({e2.location}) "
+                                f"share time {e1.estimated_time or e1.estimated_offset_minutes}."
                             ],
                             source_locations=[_to_loc(e1), _to_loc(e2)],
                             characters=[character],
