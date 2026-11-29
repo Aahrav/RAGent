@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 
@@ -102,3 +102,27 @@ class NarrativeKnowledgeRecord(Base):
     scene_id = Column(String, nullable=True, index=True)
     confidence = Column(Float, nullable=False, default=1.0)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class PlotHoleFindingStatusRecord(Base):
+    __tablename__ = "plot_hole_finding_statuses"
+    __table_args__ = (
+        UniqueConstraint("document_id", "finding_id", name="uq_doc_finding_status"),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    document_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    finding_id = Column(String, nullable=False, index=True)
+    status = Column(String, nullable=False, default="open")
+    note = Column(Text, nullable=True)
+    updated_by = Column(String, nullable=True)
+    updated_at = Column(
+        DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
